@@ -274,7 +274,9 @@ function photoSheet(meal) {
     const manual = () => { step = { kind: 'choose', candidates: topFoods(allFoods(), state.usage), grams: null, note: 'Escolha o alimento e digite o peso do visor.' }; s.refresh(); };
     let panel;
     if (step.kind === 'loading') panel = h('p', { class: 'muted center' }, 'Lendo a foto…');
-    else if (step.kind === 'choose') panel = chooser({ candidates: step.candidates, grams: step.grams, note: step.note, onAdd: addToPlate });
+    else if (step.kind === 'choose') panel = h('div', { class: 'stack' },
+      step.retry ? h('button', { class: 'primary', onclick: () => read(step.retry) }, '↻ Tentar de novo com a mesma foto') : null,
+      chooser({ candidates: step.candidates, grams: step.grams, note: step.note, onAdd: addToPlate }));
     else panel = h('div', { class: 'stack' },
       h('p', { class: 'muted' }, plate.length ? 'Zere a balança, coloque o próximo alimento e tire a foto.' : 'Prato vazio na balança → zere → coloque o primeiro alimento → tire a foto mostrando o visor.'),
       h('button', { class: 'primary', onclick: takePhoto }, plate.length ? '📷 Foto do próximo alimento' : '📷 Tirar foto'),
@@ -286,9 +288,7 @@ function photoSheet(meal) {
       plate.length ? h('button', { class: 'primary', onclick: () => { close(); addItems(meal.id, plate); toast('Refeição registrada.'); } }, `Concluir refeição (${plate.length})`) : null,
     ];
   });
-  fileInput.addEventListener('change', async () => {
-    const file = fileInput.files?.[0];
-    if (!file) return;
+  const read = async (file) => {
     step = { kind: 'loading' };
     s.refresh();
     try {
@@ -300,10 +300,11 @@ function photoSheet(meal) {
         note: `A IA viu: ${r.food || '?'}${r.grams ? ` · ${r.grams} g` : ' · não consegui ler o visor, digite o peso'}. Confira e corrija se precisar.`,
       };
     } catch (e) {
-      step = { kind: 'choose', grams: null, candidates: topFoods(allFoods(), state.usage), note: e.message };
+      step = { kind: 'choose', grams: null, candidates: topFoods(allFoods(), state.usage), note: `${e.message} Tente de novo ou escolha na lista.`, retry: file };
     }
     s.refresh();
-  });
+  };
+  fileInput.addEventListener('change', () => fileInput.files?.[0] && read(fileInput.files[0]));
 }
 
 function barcodeSheet(meal) {

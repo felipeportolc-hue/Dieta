@@ -54,17 +54,40 @@ function errorMessage(status, body) {
   return `Falha na leitura da foto (${status}).`;
 }
 
-/** Devolve { food, alternatives, grams|null }. */
+/** Acha o JSON na resposta mesmo se vier com ```json ou texto em volta. */
+export function parseAnswer(text) {
+  const t = String(text ?? '');
+  const a = t.indexOf('{');
+  const b = t.lastIndexOf('}');
+  if (a < 0 || b <= a) throw new Error('sem JSON');
+  return JSON.parse(t.slice(a, b + 1));
+}
+
+/** Resposta da IA → { food, alternatives, grams|null }; erro só se não viu alimento nenhum. */
+export function toResult(data) {
+  const food = String(data.food ?? '').trim().slice(0, 80);
+  if (!food && !data.has_scale) throw new Error('Não vi balança nem alimento na foto. Tente de novo mostrando o prato e o visor.');
+  if (!food) throw new Error('Não reconheci o alimento. Escolha na lista e digite o peso do visor.');
+  const grams = Number(data.grams);
+  return {
+    food,
+    alternatives: (Array.isArray(data.alternatives) ? data.alternatives : []).map((x) => String(x).slice(0, 80)).slice(0, 2),
+    grams: data.display_readable !== false && grams > 0 && grams < 5000 ? Math.round(grams) : null,
+  };
+}
+
+/** Devolve { food, alternatives, grams|null }. Tenta até 3 vezes (modelo principal, reserva, principal). */
 export async function readPlate(file, already = []) {
   if (!aiKey.get()) throw new Error('Cadastre a chave da IA em Ajustes para usar a foto.');
   if (!navigator.onLine) throw new Error('Sem internet. Escolha o alimento na lista e digite os gramas.');
   const image = await toJpegBase64(file);
-  for (const [i, model] of MODELS.entries()) {
+  let lastError = 'A IA não respondeu.';
+  for (const model of [MODELS[0], MODELS[1], MODELS[0]]) {
     let response;
     try {
       response = await fetch(ENDPOINT, {
         method: 'POST',
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(45_000),
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': aiKey.get() },
         body: JSON.stringify({
           model,
@@ -74,19 +97,17 @@ export async function readPlate(file, already = []) {
         }),
       });
     } catch (e) {
-      throw new Error(e.name === 'TimeoutError' ? 'A IA demorou demais. Tente de novo.' : 'Sem conexão com a IA.');
+      lastError = e.name === 'TimeoutError' ? 'A IA demorou demais.' : 'Sem conexão com a IA.';
+      continue;
     }
     const body = await response.json().catch(() => null);
     if (response.ok) {
       let data;
-      try { data = JSON.parse(extractText(body ?? {})); } catch { throw new Error('Resposta inesperada da IA. Tente outra foto.'); }
-      if (!data.has_scale) throw new Error('Não vi uma balança na foto. Tente de novo mostrando o visor.');
-      return {
-        food: String(data.food ?? '').slice(0, 80),
-        alternatives: (data.alternatives ?? []).map((a) => String(a).slice(0, 80)).slice(0, 2),
-        grams: data.display_readable && data.grams > 0 && data.grams < 5000 ? Math.round(data.grams) : null,
-      };
+      try { data = parseAnswer(extractText(body ?? {})); } catch { lastError = 'Resposta inesperada da IA.'; continue; }
+      return toResult(data);
     }
-    if (!([404, 429, 500, 503].includes(response.status) && i < MODELS.length - 1)) throw new Error(errorMessage(response.status, body));
+    lastError = errorMessage(response.status, body);
+    if ([400, 401, 403].includes(response.status)) break; // chave ou pedido errado: repetir não adianta
   }
+  throw new Error(lastError);
 }
